@@ -96,7 +96,7 @@ test('Open Zeal starts once with project OPFS disks, preserving existing H: file
     async persist() {}
     async removeFiles() {}
   }
-  const context = vm.createContext({window: {}, DiskImageStore: Store, console, URL, Uint8Array, ArrayBuffer});
+  const context = vm.createContext({window: {}, DiskImageStore: Store, console, URL, Uint8Array, ArrayBuffer, EventTarget, CustomEvent});
   vm.runInContext(readFileSync(new URL('../static/emulator/libnative/zeal-native.js', import.meta.url), 'utf8'), context);
   const globals = {
     document: {
