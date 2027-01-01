@@ -101,6 +101,12 @@ def memory(text):
     return result
 
 
+# The text console only prints its interactive prompt on a terminal. `info`
+# gives piped clients a flushed reply without advancing or changing the guest.
+INFO_REPLY = re.compile(rb'Protocol \d+, emulator [^\r\n]+ Hz, trace capacity \d+, '
+                        rb'DMA (?:on|off), frame output (?:on|off), scanlines (?:on|off)\r?\n')
+
+
 class DebugConsole:
     """Supported console protocol; keep raw and captured journals separate."""
     def __init__(self, command, directory, timeout):
@@ -115,7 +121,9 @@ class DebugConsole:
         self.output = Queue()
         self.reader = Thread(target=self._read_output, daemon=True)
         self.reader.start()
-        try: self.acceptance.append(self.response())
+        try:
+            self.send('info')
+            self.acceptance.append(self.response())
         except BaseException:
             self.close()
             raise
@@ -128,8 +136,13 @@ class DebugConsole:
         finally:
             self.output.put(b'')
 
-    def response(self, quitting=False):
-        while b'debug> ' not in self.pending:
+    def response(self, quitting=False, include_info=False):
+        while True:
+            match = None if quitting else INFO_REPLY.search(self.pending)
+            if match:
+                end = match.end() if include_info else match.start()
+                result, self.pending = self.pending[:end], self.pending[match.end():]
+                return result.decode(errors='replace')
             left = self.deadline-time.monotonic()
             try:
                 if left <= 0:
@@ -139,17 +152,20 @@ class DebugConsole:
                 raise RuntimeError('emulator console timed out; see console-all.txt') from None
             if not data:
                 self.output.put(b'')
-                if not quitting: raise RuntimeError('emulator closed before its prompt; see console-all.txt')
+                if not quitting: raise RuntimeError('emulator closed before its reply; see console-all.txt')
                 result, self.pending = self.pending, b''
                 return result.decode(errors='replace')
             self.raw.write(data); self.raw.flush(); self.pending += data
-        result, self.pending = self.pending.split(b'debug> ', 1)
-        return (result+b'debug> ').decode(errors='replace')
+
+    def send(self, commands):
+        self.process.stdin.write((commands+'\n').encode()); self.process.stdin.flush()
 
     def command(self, command, capture=False):
         self.journal.write(command+'\n'); self.journal.flush()
-        self.process.stdin.write((command+'\n').encode()); self.process.stdin.flush()
-        result = self.response(command == 'quit')
+        quitting = command.strip() == 'quit'
+        info = command.strip() == 'info'
+        self.send(command if quitting or info else command+'\ninfo')
+        result = self.response(quitting, include_info=info)
         if capture: self.acceptance.append(result)
         return result
 
@@ -229,7 +245,7 @@ def dispatch_command(console, command):
 
 
 def execute(command, directory, commands, *, timeout=180, console_class=None, after_command=None, dispatch=dispatch_command):
-    """Run batch or prompt-driven commands, retaining journals and failure details."""
+    """Run batch or live commands, retaining journals and failure details."""
     live = console_class is not None or after_command is not None or any(isinstance(item, ImageStop) for item in commands)
     if not live: (directory / 'commands.txt').write_text('\n'.join(commands) + '\n')
     if live:
@@ -255,14 +271,17 @@ def execute(command, directory, commands, *, timeout=180, console_class=None, af
         # Keep a live journal: a long run or a failed checkpoint must remain
         # inspectable before the subprocess exits, including on timeout.
         with (directory/'console.txt').open('wb') as capture:
-            result = subprocess.run(command, input='\n'.join(commands) + '\n', text=True,
+            result = subprocess.run(command, input='\n'.join(['info', *commands]) + '\n', text=True,
                                     stdout=capture, stderr=subprocess.STDOUT,
                                     cwd=directory, timeout=timeout)
     except subprocess.TimeoutExpired as error:
         raise RuntimeError(f'{directory.name}: emulator timed out; see retained capture') from error
-    raw = (directory/'console.txt').read_text()
     if result.returncode:
         raise RuntimeError(f'{directory.name}: emulator exit {result.returncode}')
-    if 'debug> ' not in raw:
+    capture = directory/'console.txt'
+    raw = capture.read_bytes()
+    if not INFO_REPLY.search(raw):
         raise RuntimeError(f'{directory.name}: emulator did not enter its console; see retained capture')
-    return raw
+    raw = INFO_REPLY.sub(b'', raw, count=1)
+    capture.write_bytes(raw)
+    return raw.decode(errors='replace')

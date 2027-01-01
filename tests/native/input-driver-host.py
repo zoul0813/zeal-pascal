@@ -184,7 +184,15 @@ class InputDriverTests(unittest.TestCase):
         self.assertEqual(result.hex(), '96ea904d40daa65837fc2b646c6fd48b8b22459521a57ffb182665e9d9973625')
 
     def test_console_protocol_and_separate_journals(self):
-        script = "import sys\nsys.stdout.write('deb');sys.stdout.flush();sys.stdout.write('ug> ');sys.stdout.flush()\nfor line in sys.stdin:\n if line.strip()=='quit': break\n print(line.strip(),flush=True);sys.stdout.write('debug> ');sys.stdout.flush()\n"
+        script = """import sys
+for line in sys.stdin:
+    line = line.strip()
+    if line == 'quit': break
+    if line == 'info':
+        print('Protocol 1, emulator test, 10000000 Hz, trace capacity 4096, DMA on, frame output off, scanlines on', flush=True)
+    else:
+        print(line, flush=True)
+"""
         with tempfile.TemporaryDirectory() as path:
             directory = Path(path)
             driver = n.DebugConsole([sys.executable, '-u', '-c', script], directory, 5)
@@ -198,7 +206,12 @@ class InputDriverTests(unittest.TestCase):
             self.assertIn('acceptance observation', (directory/'console.txt').read_text())
 
     def test_console_closes_and_keeps_journal_after_exception(self):
-        script = "import sys;sys.stdout.write('debug> ');sys.stdout.flush();sys.stdin.readline();sys.exit(1)"
+        script = """import sys
+assert sys.stdin.readline().strip() == 'info'
+print('Protocol 1, emulator test, 10000000 Hz, trace capacity 4096, DMA on, frame output off, scanlines on', flush=True)
+sys.stdin.readline()
+sys.exit(1)
+"""
         with tempfile.TemporaryDirectory() as path:
             directory = Path(path)
             driver = n.DebugConsole([sys.executable, '-u', '-c', script], directory, 5)
@@ -214,7 +227,7 @@ class InputDriverTests(unittest.TestCase):
             def __init__(self, command, directory, timeout):
                 self.directory, self.lines, self.last_observation = directory, [], 'observed stop'
             def physical_line(self, line): raise RuntimeError('program advanced before input')
-            def close(self): (self.directory/'console.txt').write_text('debug> ')
+            def close(self): (self.directory/'console.txt').write_text('')
         with tempfile.TemporaryDirectory() as path, patch.object(n, 'RUN', Path(path)), patch.object(n, 'DebugConsole', FailedConsole):
             n.execute('failed', [n.PhysicalLine('legacy', 'READINPUT.COM', 1)])
             failure = json.loads((Path(path)/'failed/input-error.json').read_text())

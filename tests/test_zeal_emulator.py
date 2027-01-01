@@ -19,13 +19,20 @@ class EmulatorTransport(unittest.TestCase):
         self.root = Path(self.temp.name).resolve()
         self.script = self.root / 'console.py'
         self.script.write_text('''import sys, time
-print('debug> ', end='', flush=True)
+assert not sys.stdin.isatty()
+print('emulator startup', flush=True)
 for line in sys.stdin:
     line = line.strip()
-    if line == 'quit': break
+    if line == 'quit':
+        print('emulator quit', flush=True)
+        break
     if line == 'hang': time.sleep(30)
     if line == 'fail': sys.exit(7)
-    print('reply:' + line + '\\ndebug> ', end='', flush=True)
+    if line == 'info':
+        print('Protocol 1, emulator 2.0.0-rc2, 10000000 Hz, trace capacity 4096, ', end='', flush=True)
+        print('DMA on, frame output off, scanlines on', flush=True)
+    else:
+        print('reply:' + line, flush=True)
 ''')
         self.command = [sys.executable, '-u', str(self.script)]
 
@@ -38,10 +45,14 @@ for line in sys.stdin:
                                    console_class=emulator.DebugConsole if live else None,
                                    after_command=(lambda *args: observed.append(args[:2])) if live else None)
             self.assertIn('reply:regs', raw)
+            self.assertIn('emulator startup', raw)
+            self.assertIn('emulator quit', raw)
+            self.assertNotIn('Protocol 1', raw)
             self.assertEqual((directory / 'commands.txt').read_text(), 'regs\nquit\n')
             self.assertFalse((directory / 'input-error.json').exists())
             if live:
                 self.assertEqual([row[0] for row in observed], ['regs', 'quit'])
+                self.assertEqual(observed[0][1], 'reply:regs\n')
                 self.assertIn('reply:regs', (directory / 'console-all.txt').read_text())
 
     def test_live_failure_and_timeout_retain_diagnostics_and_stop_child(self):
@@ -65,9 +76,11 @@ for line in sys.stdin:
     def test_live_console_reports_eof_after_quit(self):
         console = emulator.DebugConsole(self.command, self.root, timeout=2)
         self.addCleanup(console.close)
-        console.command('quit')
+        self.assertIn('Protocol 1', console.command('info'))
+        self.assertEqual(console.command('regs'), 'reply:regs\n')
+        self.assertEqual(console.command('quit'), 'emulator quit\n')
         for _ in range(2):
-            with self.assertRaisesRegex(RuntimeError, 'closed before its prompt'):
+            with self.assertRaisesRegex(RuntimeError, 'closed before its reply'):
                 console.response()
 
     def test_prepare_isolates_media_and_records_provenance(self):
